@@ -38,8 +38,15 @@ def parser_ports(argument_ports):
         sys.stderr.write("[!] Erreur : Format de ports invalide. Utilisez -p 80,443 ou -p 1-1024\n")
         sys.exit(1)
 
+def decouverte_arp(cible):
+    """Balaye le réseau pour trouver les machines actives."""
+    print(f"[*] Balayage ARP en cours sur {cible}...")
+    requete_arp = Ether(dst="ff:ff:ff:ff:ff:ff") / ARP(pdst=cible)
+    reponses, non_reponses = srp(requete_arp, timeout=2, verbose=False)
+    return [recu.psrc for envoye, recu in reponses]
+
 def scan_tcp(ip_address, port):
-    """Vérifie l'état d'un port TCP via connect_ex."""
+    """Vérifie l'état d'un port TCP. Retourne True si ouvert, False sinon."""
     sock = None
     try:
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -48,25 +55,43 @@ def scan_tcp(ip_address, port):
         
         if result == 0:
             print(f"[+] TCP {port:5} : OUVERT")
-        else:
-            print(f"[+] TCP {port:5} : FERMÉ")
-    except Exception as e:
-        pass
+            return True
+        return False
+    except Exception:
+        return False
     finally:
         if sock:
             sock.close()
 
-def decouverte_arp(cible):
-    """Balaye le réseau pour trouver les machines actives."""
-    print(f"[*] Balayage ARP en cours sur {cible}...")
-    requete_arp = Ether(dst="ff:ff:ff:ff:ff:ff") / ARP(pdst=cible)
-    reponses, non_reponses = srp(requete_arp, timeout=2, verbose=False)
-    return [recu.psrc for envoye, recu in reponses]
+def scan_udp(ip_address, port):
+    """Vérifie l'état d'un port UDP. Retourne True si ouvert/filtré, False sinon."""
+    sock = None
+    try:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.settimeout(0.5) 
+        sock.sendto(b"", (ip_address, port))
+        
+        try:
+            data, addr = sock.recvfrom(1024)
+            print(f"[+] UDP {port:5} : OUVERT (Réponse reçue)")
+            return True
+        except socket.timeout:
+            print(f"[~] UDP {port:5} : OUVERT / FILTRÉ")
+            return True
+        except ConnectionResetError:
+            return False
+            
+    except Exception:
+        return False
+    finally:
+        if sock:
+            sock.close()
 
 def main():
-    parser = argparse.ArgumentParser(description="Le Détecteur Hybride - ARP + Scan TCP")
+    parser = argparse.ArgumentParser(description="Le Détecteur Hybride - ARP + Scan TCP/UDP")
     parser.add_argument("ip_target", help="Le réseau à scanner (ex: 192.168.1.0/24)")
-    parser.add_argument("-p", "--ports", help="Ports à scanner (ex: 80,443 ou 1-100). Par défaut: Top 20 Nmap", default=None)
+    parser.add_argument("-p", "--ports", help="Ports à scanner (ex: 80,443 ou 1-100). Par défaut: Top 20", default=None)
+    parser.add_argument("-U", "--udp", action="store_true", help="Activer le scan UDP au lieu du TCP")
     args = parser.parse_args()
 
     cibles_trouvees = decouverte_arp(args.ip_target)
@@ -79,21 +104,28 @@ def main():
 
     liste_ports = parser_ports(args.ports)
     
-    for cible in  cibles_trouvees:
-        print(f"[*] Démarrage du Scan TCP sur : {cible}")
+    for cible in cibles_trouvees:
+        protocole = "UDP" if args.udp else "TCP"
+        print(f"[*] Démarrage du Scan {protocole} sur : {cible}")
         print(f"[*] Nombre de ports à tester : {len(liste_ports)}")
         print("-" * 45)
 
-        for port in liste_ports:
-            scan_tcp(cible, port)
-            print("\n")
-        
-    print("-" * 45)
-    print("[*] Scan terminé.")
+        ports_ouverts_count = 0 
 
-if __name__ == "__main__":
-    try:
-        main()
-    except KeyboardInterrupt:
-        print("\n[!] Scan interrompu par l'utilisateur. Fermeture propre.")
-        sys.exit(0)
+        for port in liste_ports:
+            if args.udp:
+                if scan_udp(cible, port):
+                    ports_ouverts_count += 1
+            else:
+                if scan_tcp(cible, port):
+                    ports_ouverts_count += 1
+        
+        if ports_ouverts_count == 0:
+            print(f"[-] Aucun port {protocole} ouvert n'a été trouvé sur {cible}.")
+            
+        print("-" * 45)
+        
+    print("[*] Scan réseau terminé avec succès.")
+
+if __name__ == '__main__':
+    main()
